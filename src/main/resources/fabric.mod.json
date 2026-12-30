@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "freecam189",
+  "version": "${version}",
+  "name": "Freecam189",
+  "description": "Free and locked camera. Shift+P, L, O, K.",
+  "environment": "client",
+  "entrypoints": { "client": ["com.yourname.freecam189.Freecam189"] },
+  "mixins": ["freecam189.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "package": "com.yourname.freecam189.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "CameraMixin",
+    "EntityMixin",
+    "GameRendererMixin",
+    "HudMixin",
+    "LevelExtractorMixin",
+    "LocalPlayerMixin",
+    "MinecraftMixin",
+    "MouseHandlerMixin"
+  ],
+  "injectors": { "defaultRequire": 1 }
+}

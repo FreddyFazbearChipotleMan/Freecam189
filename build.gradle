@@ -1,29 +1,29 @@
-buildscript {
-    repositories {
-        mavenCentral()
-        jcenter()
-        maven { url = 'https://maven.minecraftforge.net/' }
-    }
-    dependencies {
-        classpath('net.minecraftforge.gradle:ForgeGradle:2.1-SNAPSHOT') { changing = true }
-    }
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
-
-repositories {
-    mavenCentral()
-}
-
-apply plugin: 'net.minecraftforge.gradle.forge'
 
 version = '1.0'
 group = 'com.yourname.freecam189'
-archivesBaseName = 'Freecam189'
+base.archivesName = 'Freecam189'
 
-sourceCompatibility = targetCompatibility = 1.8
-compileJava.options.encoding = 'UTF-8'
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
 
-minecraft {
-    version = '1.8.9-11.15.1.2318-1.8.9'
-    runDir = 'run'
-    mappings = 'stable_22'
+processResources {
+    def version = project.version
+    inputs.property 'version', version
+    filesMatching('fabric.mod.json') { expand 'version': version }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
 }

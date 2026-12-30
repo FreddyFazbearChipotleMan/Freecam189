@@ -1,361 +1,325 @@
 package com.yourname.freecam189;
 
+import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.client.CameraType;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.RenderHelper;
-import net.minecraft.client.settings.KeyBinding;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.item.EntityArmorStand;
-import net.minecraft.util.ChatComponentText;
-import net.minecraft.util.MathHelper;
-import net.minecraft.util.MovementInput;
-import net.minecraft.util.MovementInputFromOptions;
-import net.minecraftforge.client.event.EntityViewRenderEvent;
-import net.minecraftforge.client.event.MouseEvent;
-import net.minecraftforge.client.event.RenderGameOverlayEvent;
-import net.minecraftforge.client.event.RenderHandEvent;
-import net.minecraftforge.client.event.RenderWorldLastEvent;
-import net.minecraftforge.common.MinecraftForge;
-import net.minecraftforge.common.config.Configuration;
-import net.minecraftforge.fml.client.registry.ClientRegistry;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.common.event.FMLInitializationEvent;
-import net.minecraftforge.fml.common.event.FMLPreInitializationEvent;
-import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
-import net.minecraftforge.fml.common.gameevent.InputEvent;
-import net.minecraftforge.fml.common.gameevent.TickEvent;
-import org.lwjgl.input.Keyboard;
+import net.minecraft.client.player.ClientInput;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.decoration.ArmorStand;
+import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.phys.Vec2;
+import org.lwjgl.glfw.GLFW;
 
-@Mod(modid = "freecam189", name = "Freecam 1.8.9", version = "1.0", clientSideOnly = true)
-public class Freecam189 {
+public class Freecam189 implements ClientModInitializer {
 
-    private static final int OFF = 0, FREE = 1, LOCKED = 2;
+    private enum Mode { OFF, FREE, LOCKED }
 
-    private static final KeyBinding FREE_KEY =
-            new KeyBinding("Free camera (hold Shift)", Keyboard.KEY_P, "Freecam 1.8.9");
-    private static final KeyBinding LOCK_KEY =
-            new KeyBinding("Lock / unlock camera", Keyboard.KEY_L, "Freecam 1.8.9");
-    private static final KeyBinding SETTINGS_KEY =
-            new KeyBinding("Freecam settings", Keyboard.KEY_O, "Freecam 1.8.9");
+    private static final double TICK = 0.05; // seconds
 
-    private static final KeyBinding TRACK_KEY =
-            new KeyBinding("Camera tracks me", Keyboard.KEY_K, "Freecam 1.8.9");
+    public static final Settings SETTINGS = new Settings();
 
-    private final Minecraft mc = Minecraft.getMinecraft();
-    private final Settings settings = new Settings();
+    private static Mode mode = Mode.OFF;
+    private static ArmorStand camera;
+    private static LocalPlayer owner;
+    private static ClientInput savedInput;
+    private static CameraType savedView;
 
-    private int mode = OFF;
-    private EntityArmorStand camera;
-    private Object owner;
+    // camera eye position and velocity
+    private static double x, y, z, vx, vy, vz;
 
-    // camera eye position, rotation and velocity
-    private double x, y, z, vx, vy, vz;
-    private float yaw, pitch;
-    private long lastTime;
+    private static boolean holdSprint, holdAttack, holdUse;
 
-    private boolean holdSprint, holdAttack, holdUse;
-    private boolean swapped;
-    private float savedYaw, savedPitch, savedPrevYaw, savedPrevPitch;
-    private int savedView;
+    private static KeyMapping freeKey, lockKey, settingsKey, trackKey;
 
-    @Mod.EventHandler
-    public void preInit(FMLPreInitializationEvent event) {
-        settings.load(new Configuration(event.getSuggestedConfigurationFile()));
+    @Override
+    public void onInitializeClient() {
+        SETTINGS.load();
+
+        KeyMapping.Category category = KeyMapping.Category.register(
+                Identifier.fromNamespaceAndPath("freecam189", "controls"));
+        freeKey = register("free", GLFW.GLFW_KEY_P, category);
+        lockKey = register("lock", GLFW.GLFW_KEY_L, category);
+        settingsKey = register("settings", GLFW.GLFW_KEY_O, category);
+        trackKey = register("track", GLFW.GLFW_KEY_K, category);
+
+        ClientTickEvents.START_CLIENT_TICK.register(Freecam189::startTick);
+        ClientTickEvents.END_CLIENT_TICK.register(Freecam189::endTick);
     }
 
-    @Mod.EventHandler
-    public void init(FMLInitializationEvent event) {
-        ClientRegistry.registerKeyBinding(FREE_KEY);
-        ClientRegistry.registerKeyBinding(LOCK_KEY);
-        ClientRegistry.registerKeyBinding(SETTINGS_KEY);
-        ClientRegistry.registerKeyBinding(TRACK_KEY);
-        MinecraftForge.EVENT_BUS.register(this);
+    private static KeyMapping register(String name, int key, KeyMapping.Category category) {
+        return KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.freecam189." + name, InputConstants.Type.KEYSYM, key, category));
     }
 
-    @SubscribeEvent
-    public void onKey(InputEvent.KeyInputEvent event) {
-        if (mc.thePlayer == null || mc.currentScreen != null) return;
+    public static boolean isActive() {
+        return mode != Mode.OFF;
+    }
 
-        boolean shift = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT)
-                || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
+    public static boolean isFree() {
+        return mode == Mode.FREE;
+    }
 
-        if (FREE_KEY.isPressed() && shift) {
-            setMode(mode == OFF ? FREE : OFF);
+    // ---- ticking ----
+
+    private static void startTick(Minecraft mc) {
+        checkStillValid(mc);
+        if (mc.player == null) return;
+
+        while (freeKey.consumeClick()) {
+            if (mc.hasShiftDown()) {
+                setMode(mc, mode == Mode.OFF ? Mode.FREE : Mode.OFF);
+                swallow(freeKey, mc.options.keySocialInteractions);
+            }
         }
-        if (LOCK_KEY.isPressed()) {
+        while (lockKey.consumeClick()) {
             // From normal view or free camera: lock. From locked: back to free camera.
-            setMode(mode == LOCKED ? FREE : LOCKED);
+            setMode(mc, mode == Mode.LOCKED ? Mode.FREE : Mode.LOCKED);
+            swallow(lockKey, mc.options.keyAdvancements);
         }
-        if (TRACK_KEY.isPressed()) {
-            settings.track = !settings.track;
-            settings.save();
-            mc.thePlayer.addChatMessage(new ChatComponentText(
-                    "Camera tracking: " + (settings.track ? "ON" : "OFF")));
+        while (trackKey.consumeClick()) {
+            SETTINGS.track = !SETTINGS.track;
+            SETTINGS.save();
+            message(mc, "Camera tracking: " + (SETTINGS.track ? "ON" : "OFF"));
         }
-        if (SETTINGS_KEY.isPressed()) {
-            mc.displayGuiScreen(new SettingsScreen(settings));
+        while (settingsKey.consumeClick()) {
+            mc.gui.setScreen(new SettingsScreen(SETTINGS));
+        }
+
+        if (mode == Mode.FREE && mc.gui.screen() == null) {
+            if (holdSprint) mc.player.setSprinting(true);
+            if (holdAttack) mc.options.keyAttack.setDown(true);
+            if (holdUse) mc.options.keyUse.setDown(true);
         }
     }
 
-    private void setMode(int newMode) {
-        if (mode == OFF && newMode != OFF) {
-            camera = new EntityArmorStand(mc.theWorld);
-            owner = mc.thePlayer;
-            x = mc.thePlayer.posX;
-            y = mc.thePlayer.posY + mc.thePlayer.getEyeHeight();
-            z = mc.thePlayer.posZ;
-            yaw = mc.thePlayer.rotationYaw;
-            pitch = mc.thePlayer.rotationPitch;
-            savedView = mc.gameSettings.thirdPersonView;
-            mc.gameSettings.thirdPersonView = 0;
-            lastTime = System.nanoTime();
+    // Stop a vanilla screen on the same key from opening as well
+    private static void swallow(KeyMapping ours, KeyMapping vanilla) {
+        if (!ours.same(vanilla)) return;
+        while (vanilla.consumeClick()) {
+            // discard
+        }
+    }
+
+    private static void endTick(Minecraft mc) {
+        checkStillValid(mc);
+        if (mode == Mode.OFF) return;
+
+        if (mc.getCameraEntity() != camera) mc.setCameraEntity(camera);
+
+        rememberPosition();
+        move(mc);
+        returnIfOutOfBounds(mc);
+        if (SETTINGS.track) lookAtPlayer(mc);
+        camera.setPos(x, y - camera.getEyeHeight(), z);
+    }
+
+    // Turn off after leaving the world, dying or changing dimension
+    private static void checkStillValid(Minecraft mc) {
+        if (mode != Mode.OFF && (mc.player == null || mc.player != owner
+                || mc.level != camera.level() || mc.player.getHealth() <= 0)) {
+            setMode(mc, Mode.OFF);
+        }
+    }
+
+    // ---- switching modes ----
+
+    private static void setMode(Minecraft mc, Mode newMode) {
+        LocalPlayer player = mc.player;
+
+        if (mode == Mode.OFF && newMode != Mode.OFF) {
+            owner = player;
+            savedInput = player.input;
+            savedView = mc.options.getCameraType();
+            mc.options.setCameraType(CameraType.FIRST_PERSON);
+
+            x = player.getX();
+            y = player.getEyeY();
+            z = player.getZ();
+            camera = new ArmorStand(mc.level, x, y, z);
+            camera.setPos(x, y - camera.getEyeHeight(), z);
+            rememberPosition();
+            setRotation(player.getYRot(), player.getXRot());
+            camera.yRotO = camera.yHeadRotO = player.getYRot();
+            camera.xRotO = player.getXRot();
+        }
+
+        releaseHeld(mc);
+        if (player != null && player == owner) {
+            if (newMode == Mode.FREE) {
+                if (mode != Mode.FREE) freezePlayer(mc);
+            } else {
+                player.input = savedInput;
+            }
         }
 
         vx = vy = vz = 0;
         mode = newMode;
-        mc.renderChunksMany = newMode == OFF;
+        mc.smartCull = newMode == Mode.OFF;
 
-        releaseHeld();
-        if (mc.thePlayer != null) {
-            if (newMode == FREE) {
-                freezePlayer();
-            } else {
-                mc.thePlayer.movementInput = new MovementInputFromOptions(mc.gameSettings);
-            }
-        }
-
-        if (newMode == OFF) {
-            mc.gameSettings.thirdPersonView = savedView;
+        if (newMode == Mode.OFF) {
+            mc.options.setCameraType(savedView);
+            if (player != null) mc.setCameraEntity(player);
             camera = null;
             owner = null;
+            savedInput = null;
+        } else {
+            mc.setCameraEntity(camera);
         }
 
-        if (mc.thePlayer != null) {
-            String text = newMode == FREE ? "Free camera"
-                    : newMode == LOCKED ? "Camera locked, you control your character"
-                    : "Freecam off";
-            mc.thePlayer.addChatMessage(new ChatComponentText(text));
-        }
+        message(mc, newMode == Mode.FREE ? "Free camera"
+                : newMode == Mode.LOCKED ? "Camera locked, you control your character"
+                : "Freecam off");
     }
 
     // Remember what the character was doing, and keep doing the parts that are switched on
-    private void freezePlayer() {
-        MovementInput now = mc.thePlayer.movementInput;
-        final boolean sneak = settings.keepSneak && now.sneak;
-        final boolean jump = settings.keepJump && now.jump;
-        // Sneaking slows movement to 30%, so undo that if sneak is not being kept
-        float scale = now.sneak && !sneak ? 1.0F / 0.3F : 1.0F;
-        final float forward = settings.keepWalk ? now.moveForward * scale : 0.0F;
-        final float strafe = settings.keepWalk ? now.moveStrafe * scale : 0.0F;
+    private static void freezePlayer(Minecraft mc) {
+        Input now = mc.player.input.keyPresses;
+        boolean walk = SETTINGS.keepWalk;
 
-        holdSprint = settings.keepSprint && mc.thePlayer.isSprinting();
-        holdAttack = settings.keepAttack && mc.gameSettings.keyBindAttack.isKeyDown();
-        holdUse = settings.keepUse && mc.gameSettings.keyBindUseItem.isKeyDown();
+        holdSprint = SETTINGS.keepSprint && mc.player.isSprinting();
+        holdAttack = SETTINGS.keepAttack && mc.options.keyAttack.isDown();
+        holdUse = SETTINGS.keepUse && mc.options.keyUse.isDown();
 
-        mc.thePlayer.movementInput = new MovementInput() {
-            @Override
-            public void updatePlayerMoveState() {
-                this.moveForward = forward;
-                this.moveStrafe = strafe;
-                this.jump = jump;
-                this.sneak = sneak;
-            }
-        };
+        Input frozen = new Input(
+                walk && now.forward(), walk && now.backward(),
+                walk && now.left(), walk && now.right(),
+                SETTINGS.keepJump && now.jump(),
+                SETTINGS.keepSneak && now.shift(),
+                holdSprint);
+        Vec2 movement = walk ? mc.player.input.getMoveVector() : Vec2.ZERO;
+
+        mc.player.input = new FrozenInput(frozen, movement);
     }
 
-    private void releaseHeld() {
-        if (holdAttack) {
-            KeyBinding.setKeyBindState(mc.gameSettings.keyBindAttack.getKeyCode(), false);
+    private static class FrozenInput extends ClientInput {
+        private final Input frozen;
+        private final Vec2 movement;
+
+        FrozenInput(Input frozen, Vec2 movement) {
+            this.frozen = frozen;
+            this.movement = movement;
+            tick();
         }
-        if (holdUse) {
-            KeyBinding.setKeyBindState(mc.gameSettings.keyBindUseItem.getKeyCode(), false);
+
+        @Override
+        public void tick() {
+            this.keyPresses = frozen;
+            this.moveVector = movement;
         }
+    }
+
+    private static void releaseHeld(Minecraft mc) {
+        if (holdAttack) mc.options.keyAttack.setDown(false);
+        if (holdUse) mc.options.keyUse.setDown(false);
         holdSprint = holdAttack = holdUse = false;
     }
 
-    @SubscribeEvent
-    public void onClientTick(TickEvent.ClientTickEvent event) {
-        // Turn off after leaving the world, dying or changing dimension
-        if (mode != OFF && (mc.thePlayer == null || mc.thePlayer != owner
-                || mc.theWorld != camera.worldObj || mc.thePlayer.getHealth() <= 0)) {
-            setMode(OFF);
-        }
+    // ---- camera movement ----
 
-        if (event.phase != TickEvent.Phase.START || mode != FREE
-                || mc.thePlayer == null || mc.currentScreen != null) return;
-
-        if (holdSprint) mc.thePlayer.setSprinting(true);
-        if (holdAttack) {
-            KeyBinding.setKeyBindState(mc.gameSettings.keyBindAttack.getKeyCode(), true);
-        }
-        if (holdUse) {
-            KeyBinding.setKeyBindState(mc.gameSettings.keyBindUseItem.getKeyCode(), true);
-        }
+    private static void rememberPosition() {
+        camera.xo = camera.xOld = camera.getX();
+        camera.yo = camera.yOld = camera.getY();
+        camera.zo = camera.zOld = camera.getZ();
+        camera.yRotO = camera.yHeadRotO = camera.getYRot();
+        camera.xRotO = camera.getXRot();
     }
 
-    @SubscribeEvent
-    public void onRenderTick(TickEvent.RenderTickEvent event) {
-        if (event.phase == TickEvent.Phase.START) {
-            if (mode == OFF || mc.thePlayer == null || mc.thePlayer != owner) return;
-
-            move();
-            returnIfOutOfBounds();
-            if (settings.track) lookAtPlayer(event.renderTickTime);
-            placeCamera();
-
-            savedYaw = mc.thePlayer.rotationYaw;
-            savedPitch = mc.thePlayer.rotationPitch;
-            savedPrevYaw = mc.thePlayer.prevRotationYaw;
-            savedPrevPitch = mc.thePlayer.prevRotationPitch;
-            if (mode == FREE) {
-                mc.thePlayer.rotationPitch = 0;
-                mc.thePlayer.prevRotationPitch = 0;
-            }
-
-            mc.setRenderViewEntity(camera);
-            swapped = true;
-        } else if (swapped) {
-            swapped = false;
-            if (mc.thePlayer == null) return;
-
-            if (mode == FREE) {
-                // The mouse turned the player this frame: give that turn to the camera instead
-                yaw += mc.thePlayer.rotationYaw - savedYaw;
-                pitch = MathHelper.clamp_float(pitch + mc.thePlayer.rotationPitch, -90.0F, 90.0F);
-                mc.thePlayer.rotationYaw = savedYaw;
-                mc.thePlayer.rotationPitch = savedPitch;
-                mc.thePlayer.prevRotationYaw = savedPrevYaw;
-                mc.thePlayer.prevRotationPitch = savedPrevPitch;
-            }
-            mc.setRenderViewEntity(mc.thePlayer);
-        }
+    private static void setRotation(float yaw, float pitch) {
+        camera.setYRot(yaw);
+        camera.yHeadRot = yaw;
+        camera.setXRot(pitch);
     }
 
-    private void move() {
-        long now = System.nanoTime();
-        double seconds = Math.min((now - lastTime) / 1.0E9, 0.05);
-        lastTime = now;
-        if (mode != FREE) return;
+    // Mouse movement, passed on from EntityMixin
+    public static void turnCamera(double yawInput, double pitchInput) {
+        float yaw = (float) yawInput * 0.15F;
+        float pitch = (float) pitchInput * 0.15F;
+        setRotation(camera.getYRot() + yaw, Mth.clamp(camera.getXRot() + pitch, -90.0F, 90.0F));
+        camera.yRotO += yaw;
+        camera.yHeadRotO += yaw;
+        camera.xRotO = Mth.clamp(camera.xRotO + pitch, -90.0F, 90.0F);
+    }
+
+    private static void move(Minecraft mc) {
+        if (mode != Mode.FREE) return;
 
         double forward = 0, side = 0, up = 0;
-        double speed = settings.speed;
+        double speed = SETTINGS.speed;
 
-        if (mc.currentScreen == null) {
-            if (mc.gameSettings.keyBindForward.isKeyDown()) forward++;
-            if (mc.gameSettings.keyBindBack.isKeyDown()) forward--;
-            if (mc.gameSettings.keyBindLeft.isKeyDown()) side++;
-            if (mc.gameSettings.keyBindRight.isKeyDown()) side--;
-            if (mc.gameSettings.keyBindJump.isKeyDown()) up++;
-            if (mc.gameSettings.keyBindSneak.isKeyDown()) up--;
-            if (mc.gameSettings.keyBindSprint.isKeyDown()) speed *= 3;
+        if (mc.gui.screen() == null) {
+            if (mc.options.keyUp.isDown()) forward++;
+            if (mc.options.keyDown.isDown()) forward--;
+            if (mc.options.keyLeft.isDown()) side++;
+            if (mc.options.keyRight.isDown()) side--;
+            if (mc.options.keyJump.isDown()) up++;
+            if (mc.options.keyShift.isDown()) up--;
+            if (mc.options.keySprint.isDown()) speed *= 3;
         }
 
-        double rad = Math.toRadians(yaw);
+        double rad = Math.toRadians(camera.getYRot());
         double length = Math.max(1.0, Math.sqrt(forward * forward + side * side + up * up));
         double tx = (-Math.sin(rad) * forward + Math.cos(rad) * side) / length * speed;
         double tz = (Math.cos(rad) * forward + Math.sin(rad) * side) / length * speed;
         double ty = up / length * speed;
 
-        double blend = settings.smoothing <= 0.001
-                ? 1.0 : 1.0 - Math.exp(-seconds / settings.smoothing);
+        double blend = SETTINGS.smoothing <= 0.001
+                ? 1.0 : 1.0 - Math.exp(-TICK / SETTINGS.smoothing);
         vx += (tx - vx) * blend;
         vy += (ty - vy) * blend;
         vz += (tz - vz) * blend;
 
-        x += vx * seconds;
-        y += vy * seconds;
-        z += vz * seconds;
+        x += vx * TICK;
+        y += vy * TICK;
+        z += vz * TICK;
     }
 
     // Out of bounds means further from you than the selected render distance
-    private void returnIfOutOfBounds() {
-        double dx = x - mc.thePlayer.posX;
-        double dy = y - mc.thePlayer.posY;
-        double dz = z - mc.thePlayer.posZ;
-        double limit = mc.gameSettings.renderDistanceChunks * 16.0;
+    private static void returnIfOutOfBounds(Minecraft mc) {
+        double dx = x - mc.player.getX();
+        double dy = y - mc.player.getY();
+        double dz = z - mc.player.getZ();
+        double limit = mc.options.renderDistance().get() * 16.0;
         if (dx * dx + dy * dy + dz * dz <= limit * limit) return;
 
         // Put the camera just behind and above you
-        double rad = Math.toRadians(mc.thePlayer.rotationYaw);
-        x = mc.thePlayer.posX + Math.sin(rad) * 4.0;
-        y = mc.thePlayer.posY + mc.thePlayer.getEyeHeight() + 1.5;
-        z = mc.thePlayer.posZ - Math.cos(rad) * 4.0;
-        yaw = mc.thePlayer.rotationYaw;
-        pitch = 20.0F;
+        double rad = Math.toRadians(mc.player.getYRot());
+        x = mc.player.getX() + Math.sin(rad) * 4.0;
+        y = mc.player.getEyeY() + 1.5;
+        z = mc.player.getZ() - Math.cos(rad) * 4.0;
         vx = vy = vz = 0;
+        setRotation(mc.player.getYRot(), 20.0F);
+        camera.setPos(x, y - camera.getEyeHeight(), z);
+        rememberPosition(); // jump there, do not glide
     }
 
-    private void lookAtPlayer(float partial) {
-        double dx = mc.thePlayer.lastTickPosX
-                + (mc.thePlayer.posX - mc.thePlayer.lastTickPosX) * partial - x;
-        double dy = mc.thePlayer.lastTickPosY
-                + (mc.thePlayer.posY - mc.thePlayer.lastTickPosY) * partial
-                + mc.thePlayer.getEyeHeight() - y;
-        double dz = mc.thePlayer.lastTickPosZ
-                + (mc.thePlayer.posZ - mc.thePlayer.lastTickPosZ) * partial - z;
+    private static void lookAtPlayer(Minecraft mc) {
+        double dx = mc.player.getX() - x;
+        double dy = mc.player.getEyeY() - y;
+        double dz = mc.player.getZ() - z;
         double flat = Math.sqrt(dx * dx + dz * dz);
         if (flat * flat + dy * dy < 0.25) return;
 
-        yaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90.0F;
-        pitch = (float) -Math.toDegrees(Math.atan2(dy, flat));
+        float yaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90.0F;
+        // Turn the short way round
+        yaw = camera.getYRot() + Mth.wrapDegrees(yaw - camera.getYRot());
+        setRotation(yaw, (float) -Math.toDegrees(Math.atan2(dy, flat)));
     }
 
-    private void placeCamera() {
-        double feet = y - camera.getEyeHeight();
-        camera.setPosition(x, feet, z);
-        camera.prevPosX = camera.lastTickPosX = x;
-        camera.prevPosY = camera.lastTickPosY = feet;
-        camera.prevPosZ = camera.lastTickPosZ = z;
-        camera.rotationYaw = camera.prevRotationYaw = yaw;
-        camera.rotationPitch = camera.prevRotationPitch = pitch;
+    // Mouse wheel, passed on from MouseHandlerMixin
+    public static void scrollSpeed(double amount) {
+        SETTINGS.speed *= amount > 0 ? 1.25 : 0.8;
+        SETTINGS.save();
+        message(Minecraft.getInstance(), String.format("Camera speed: %.1f blocks/s", SETTINGS.speed));
     }
 
-    // Minecraft skips drawing your own character from another viewpoint, so draw it here
-    @SubscribeEvent
-    public void onRenderWorld(RenderWorldLastEvent event) {
-        if (!swapped || mc.thePlayer == null || mc.thePlayer.isInvisible()) return;
-
-        mc.entityRenderer.enableLightmap();
-        RenderHelper.enableStandardItemLighting();
-        Entity viewer = mc.getRenderManager().livingPlayer;
-        mc.getRenderManager().livingPlayer = mc.thePlayer;
-        mc.getRenderManager().renderEntityStatic(mc.thePlayer, event.partialTicks, false);
-        mc.getRenderManager().livingPlayer = viewer;
-        RenderHelper.disableStandardItemLighting();
-        mc.entityRenderer.disableLightmap();
-    }
-
-    @SubscribeEvent
-    public void onMouse(MouseEvent event) {
-        if (mode != FREE || mc.currentScreen != null) return;
-
-        if (event.dwheel != 0) {
-            settings.speed = settings.speed * (event.dwheel > 0 ? 1.25 : 0.8);
-            settings.save();
-            event.setCanceled(true);
-            mc.thePlayer.addChatMessage(new ChatComponentText(
-                    String.format("Camera speed: %.1f blocks/s", settings.speed)));
-        } else if (event.button >= 0 && event.buttonstate) {
-            // No attacking or placing while flying the camera
-            event.setCanceled(true);
-        }
-    }
-
-    @SubscribeEvent
-    public void onFov(EntityViewRenderEvent.FOVModifier event) {
-        if (mode != OFF && settings.fov > 0) {
-            event.setFOV((float) settings.fov);
-        }
-    }
-
-    @SubscribeEvent
-    public void onHand(RenderHandEvent event) {
-        if (mode != OFF) event.setCanceled(true);
-    }
-
-    @SubscribeEvent
-    public void onOverlay(RenderGameOverlayEvent.Pre event) {
-        if (mode != OFF && event.type == RenderGameOverlayEvent.ElementType.CROSSHAIRS) {
-            event.setCanceled(true);
-        }
+    private static void message(Minecraft mc, String text) {
+        if (mc.player != null) mc.player.sendOverlayMessage(Component.literal(text));
     }
 }

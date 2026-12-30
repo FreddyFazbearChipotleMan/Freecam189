@@ -1,6 +1,12 @@
 package com.yourname.freecam189;
 
-import net.minecraftforge.common.config.Configuration;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+import net.fabricmc.loader.api.FabricLoader;
 
 public class Settings {
 
@@ -14,21 +20,27 @@ public class Settings {
 
     public boolean track;
 
-    private Configuration config;
+    private final Path file = FabricLoader.getInstance().getConfigDir().resolve("freecam189.properties");
 
-    public void load(Configuration file) {
-        config = file;
-        config.load();
-        speed = config.get("camera", "speed", speed).getDouble();
-        smoothing = config.get("camera", "smoothing", smoothing).getDouble();
-        fov = config.get("camera", "fov", fov).getDouble();
-        keepSneak = config.get("keep", "sneak", true).getBoolean();
-        keepWalk = config.get("keep", "walk", false).getBoolean();
-        keepJump = config.get("keep", "jump", false).getBoolean();
-        keepSprint = config.get("keep", "sprint", false).getBoolean();
-        keepAttack = config.get("keep", "attack", false).getBoolean();
-        keepUse = config.get("keep", "use", false).getBoolean();
-        track = config.get("camera", "track", false).getBoolean();
+    public void load() {
+        Properties p = new Properties();
+        if (Files.exists(file)) {
+            try (Reader in = Files.newBufferedReader(file)) {
+                p.load(in);
+            } catch (IOException | IllegalArgumentException e) {
+                System.err.println("Freecam189: could not read settings: " + e);
+            }
+        }
+        speed = number(p, "speed", speed);
+        smoothing = number(p, "smoothing", smoothing);
+        fov = number(p, "fov", fov);
+        keepSneak = flag(p, "keepSneak", keepSneak);
+        keepWalk = flag(p, "keepWalk", keepWalk);
+        keepJump = flag(p, "keepJump", keepJump);
+        keepSprint = flag(p, "keepSprint", keepSprint);
+        keepAttack = flag(p, "keepAttack", keepAttack);
+        keepUse = flag(p, "keepUse", keepUse);
+        track = flag(p, "track", track);
         save();
     }
 
@@ -36,16 +48,36 @@ public class Settings {
         speed = Math.max(0.5, Math.min(100.0, speed));
         smoothing = Math.max(0.0, Math.min(1.0, smoothing));
         fov = fov <= 0 ? 0 : Math.max(10.0, Math.min(150.0, fov));
-        config.get("camera", "speed", 10.0).set(speed);
-        config.get("camera", "smoothing", 0.15).set(smoothing);
-        config.get("camera", "fov", 0.0).set(fov);
-        config.get("keep", "sneak", true).set(keepSneak);
-        config.get("keep", "walk", false).set(keepWalk);
-        config.get("keep", "jump", false).set(keepJump);
-        config.get("keep", "sprint", false).set(keepSprint);
-        config.get("keep", "attack", false).set(keepAttack);
-        config.get("keep", "use", false).set(keepUse);
-        config.get("camera", "track", false).set(track);
-        config.save();
+
+        Properties p = new Properties();
+        p.setProperty("speed", Double.toString(speed));
+        p.setProperty("smoothing", Double.toString(smoothing));
+        p.setProperty("fov", Double.toString(fov));
+        p.setProperty("keepSneak", Boolean.toString(keepSneak));
+        p.setProperty("keepWalk", Boolean.toString(keepWalk));
+        p.setProperty("keepJump", Boolean.toString(keepJump));
+        p.setProperty("keepSprint", Boolean.toString(keepSprint));
+        p.setProperty("keepAttack", Boolean.toString(keepAttack));
+        p.setProperty("keepUse", Boolean.toString(keepUse));
+        p.setProperty("track", Boolean.toString(track));
+        try (Writer out = Files.newBufferedWriter(file)) {
+            p.store(out, "Freecam189");
+        } catch (IOException e) {
+            System.err.println("Freecam189: could not save settings: " + e);
+        }
+    }
+
+    private static double number(Properties p, String key, double fallback) {
+        try {
+            double value = Double.parseDouble(p.getProperty(key, ""));
+            return Double.isFinite(value) ? value : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static boolean flag(Properties p, String key, boolean fallback) {
+        String value = p.getProperty(key);
+        return value == null ? fallback : Boolean.parseBoolean(value);
     }
 }
