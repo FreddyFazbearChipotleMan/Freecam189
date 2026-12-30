@@ -3,6 +3,7 @@ package com.yourname.freecam189;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.item.EntityArmorStand;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.MathHelper;
@@ -36,6 +37,9 @@ public class Freecam189 {
     private static final KeyBinding SETTINGS_KEY =
             new KeyBinding("Freecam settings", Keyboard.KEY_O, "Freecam 1.8.9");
 
+    private static final KeyBinding TRACK_KEY =
+            new KeyBinding("Camera tracks me", Keyboard.KEY_K, "Freecam 1.8.9");
+
     private final Minecraft mc = Minecraft.getMinecraft();
     private final Settings settings = new Settings();
 
@@ -48,6 +52,7 @@ public class Freecam189 {
     private float yaw, pitch;
     private long lastTime;
 
+    private boolean holdSprint, holdAttack, holdUse;
     private boolean swapped;
     private float savedYaw, savedPitch, savedPrevYaw, savedPrevPitch;
     private int savedView;
@@ -62,6 +67,7 @@ public class Freecam189 {
         ClientRegistry.registerKeyBinding(FREE_KEY);
         ClientRegistry.registerKeyBinding(LOCK_KEY);
         ClientRegistry.registerKeyBinding(SETTINGS_KEY);
+        ClientRegistry.registerKeyBinding(TRACK_KEY);
         MinecraftForge.EVENT_BUS.register(this);
     }
 
@@ -78,6 +84,12 @@ public class Freecam189 {
         if (LOCK_KEY.isPressed()) {
             // From normal view or free camera: lock. From locked: back to free camera.
             setMode(mode == LOCKED ? FREE : LOCKED);
+        }
+        if (TRACK_KEY.isPressed()) {
+            settings.track = !settings.track;
+            settings.save();
+            mc.thePlayer.addChatMessage(new ChatComponentText(
+                    "Camera tracking: " + (settings.track ? "ON" : "OFF")));
         }
         if (SETTINGS_KEY.isPressed()) {
             mc.displayGuiScreen(new SettingsScreen(settings));
@@ -100,11 +112,15 @@ public class Freecam189 {
 
         vx = vy = vz = 0;
         mode = newMode;
+        mc.renderChunksMany = newMode == OFF;
 
+        releaseHeld();
         if (mc.thePlayer != null) {
-            mc.thePlayer.movementInput = newMode == FREE
-                    ? new MovementInput()
-                    : new MovementInputFromOptions(mc.gameSettings);
+            if (newMode == FREE) {
+                freezePlayer();
+            } else {
+                mc.thePlayer.movementInput = new MovementInputFromOptions(mc.gameSettings);
+            }
         }
 
         if (newMode == OFF) {
@@ -121,12 +137,58 @@ public class Freecam189 {
         }
     }
 
+    // Remember what the character was doing, and keep doing the parts that are switched on
+    private void freezePlayer() {
+        MovementInput now = mc.thePlayer.movementInput;
+        final boolean sneak = settings.keepSneak && now.sneak;
+        final boolean jump = settings.keepJump && now.jump;
+        // Sneaking slows movement to 30%, so undo that if sneak is not being kept
+        float scale = now.sneak && !sneak ? 1.0F / 0.3F : 1.0F;
+        final float forward = settings.keepWalk ? now.moveForward * scale : 0.0F;
+        final float strafe = settings.keepWalk ? now.moveStrafe * scale : 0.0F;
+
+        holdSprint = settings.keepSprint && mc.thePlayer.isSprinting();
+        holdAttack = settings.keepAttack && mc.gameSettings.keyBindAttack.isKeyDown();
+        holdUse = settings.keepUse && mc.gameSettings.keyBindUseItem.isKeyDown();
+
+        mc.thePlayer.movementInput = new MovementInput() {
+            @Override
+            public void updatePlayerMoveState() {
+                this.moveForward = forward;
+                this.moveStrafe = strafe;
+                this.jump = jump;
+                this.sneak = sneak;
+            }
+        };
+    }
+
+    private void releaseHeld() {
+        if (holdAttack) {
+            KeyBinding.setKeyBindState(mc.gameSettings.keyBindAttack.getKeyCode(), false);
+        }
+        if (holdUse) {
+            KeyBinding.setKeyBindState(mc.gameSettings.keyBindUseItem.getKeyCode(), false);
+        }
+        holdSprint = holdAttack = holdUse = false;
+    }
+
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         // Turn off after leaving the world, dying or changing dimension
         if (mode != OFF && (mc.thePlayer == null || mc.thePlayer != owner
                 || mc.theWorld != camera.worldObj || mc.thePlayer.getHealth() <= 0)) {
             setMode(OFF);
+        }
+
+        if (event.phase != TickEvent.Phase.START || mode != FREE
+                || mc.thePlayer == null || mc.currentScreen != null) return;
+
+        if (holdSprint) mc.thePlayer.setSprinting(true);
+        if (holdAttack) {
+            KeyBinding.setKeyBindState(mc.gameSettings.keyBindAttack.getKeyCode(), true);
+        }
+        if (holdUse) {
+            KeyBinding.setKeyBindState(mc.gameSettings.keyBindUseItem.getKeyCode(), true);
         }
     }
 
@@ -136,6 +198,8 @@ public class Freecam189 {
             if (mode == OFF || mc.thePlayer == null || mc.thePlayer != owner) return;
 
             move();
+            returnIfOutOfBounds();
+            if (settings.track) lookAtPlayer(event.renderTickTime);
             placeCamera();
 
             savedYaw = mc.thePlayer.rotationYaw;
@@ -202,6 +266,39 @@ public class Freecam189 {
         z += vz * seconds;
     }
 
+    // Out of bounds means further from you than the selected render distance
+    private void returnIfOutOfBounds() {
+        double dx = x - mc.thePlayer.posX;
+        double dy = y - mc.thePlayer.posY;
+        double dz = z - mc.thePlayer.posZ;
+        double limit = mc.gameSettings.renderDistanceChunks * 16.0;
+        if (dx * dx + dy * dy + dz * dz <= limit * limit) return;
+
+        // Put the camera just behind and above you
+        double rad = Math.toRadians(mc.thePlayer.rotationYaw);
+        x = mc.thePlayer.posX + Math.sin(rad) * 4.0;
+        y = mc.thePlayer.posY + mc.thePlayer.getEyeHeight() + 1.5;
+        z = mc.thePlayer.posZ - Math.cos(rad) * 4.0;
+        yaw = mc.thePlayer.rotationYaw;
+        pitch = 20.0F;
+        vx = vy = vz = 0;
+    }
+
+    private void lookAtPlayer(float partial) {
+        double dx = mc.thePlayer.lastTickPosX
+                + (mc.thePlayer.posX - mc.thePlayer.lastTickPosX) * partial - x;
+        double dy = mc.thePlayer.lastTickPosY
+                + (mc.thePlayer.posY - mc.thePlayer.lastTickPosY) * partial
+                + mc.thePlayer.getEyeHeight() - y;
+        double dz = mc.thePlayer.lastTickPosZ
+                + (mc.thePlayer.posZ - mc.thePlayer.lastTickPosZ) * partial - z;
+        double flat = Math.sqrt(dx * dx + dz * dz);
+        if (flat * flat + dy * dy < 0.25) return;
+
+        yaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90.0F;
+        pitch = (float) -Math.toDegrees(Math.atan2(dy, flat));
+    }
+
     private void placeCamera() {
         double feet = y - camera.getEyeHeight();
         camera.setPosition(x, feet, z);
@@ -219,7 +316,10 @@ public class Freecam189 {
 
         mc.entityRenderer.enableLightmap();
         RenderHelper.enableStandardItemLighting();
+        Entity viewer = mc.getRenderManager().livingPlayer;
+        mc.getRenderManager().livingPlayer = mc.thePlayer;
         mc.getRenderManager().renderEntityStatic(mc.thePlayer, event.partialTicks, false);
+        mc.getRenderManager().livingPlayer = viewer;
         RenderHelper.disableStandardItemLighting();
         mc.entityRenderer.disableLightmap();
     }
