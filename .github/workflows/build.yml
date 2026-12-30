@@ -8,25 +8,18 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '8'
-      - name: Get Gradle 4.4.1
+          java-version: '25'
+      - name: Get Gradle 9.9.4
         run: |
-          curl -fsSL -o gradle.zip https://services.gradle.org/distributions/gradle-4.4.1-bin.zip
+          curl -fsSL -o gradle.zip https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
           unzip -q gradle.zip -d "$RUNNER_TEMP"
       - name: Build
-        run: |
-          G="$RUNNER_TEMP/gradle-4.4.1/bin/gradle"
-          # retry up to 3 times in case a download times out
-          for i in 1 2 3; do
-            "$G" setupCiWorkspace --no-daemon && "$G" build --no-daemon && exit 0
-            sleep 30
-          done
-          exit 1
+        run: '"$RUNNER_TEMP/gradle-9.9.4/bin/gradle" build --no-daemon --stacktrace'
       - name: Check JAR contents
         run: |
           unzip -l build/libs/Freecam189-1.0.jar | tee list.txt
           grep -q 'com/yourname/freecam189/Freecam189.class' list.txt
-          grep -q 'mcmod.info' list.txt
+          grep -q 'fabric.mod.json' list.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Freecam189-1.0
